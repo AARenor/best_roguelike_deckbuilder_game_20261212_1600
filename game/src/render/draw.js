@@ -308,9 +308,11 @@ export function cardFace(ctx, view, x, y, w, h, opts = {}) {
   const s = w / 128;
   orb(ctx, x + 18 * s, y + 18 * s, 13 * s, '#ffd166', view.cost === 0 ? '0' : view.cost, '#2a1a00');
   symbol(ctx, CARD_ART[view.icon] ?? 'attack', x + w / 2, artY + artH / 2, h * 0.07, 'rgba(255,255,255,0.92)');
-  const nameLines = wrapText(ctx, view.name, x + w / 2, artY + artH + 15 * s, w - 14 * s, 15 * s, { size: Math.max(11, Math.round(14 * s)), bold: true, color: '#14202c', align: 'center' });
-  const bodyY = artY + artH + 15 * s + nameLines * 15 * s + 6 * s;
-  wrapText(ctx, view.text, x + 9 * s, bodyY, w - 18 * s, 14 * s, { size: Math.max(10, Math.round(12 * s)), color: '#2a3340' });
+  const nameSize = Math.min(22, Math.round(15 * s));
+  const bodySize = Math.min(19, Math.round(13 * s));
+  const nameLines = wrapText(ctx, view.name, x + w / 2, artY + artH + 16 * s, w - 12 * s, nameSize + 2, { size: nameSize, bold: true, color: '#14202c', align: 'center' });
+  const bodyY = artY + artH + 16 * s + nameLines * (nameSize + 2) + 6 * s;
+  wrapText(ctx, view.text, x + 9 * s, bodyY, w - 18 * s, bodySize + 2, { size: bodySize, color: '#2a3340' });
   text(ctx, view.typeLabel, x + w / 2, y + h - 9 * s, { size: Math.max(9, Math.round(11 * s)), bold: true, color, align: 'center' });
   ctx.restore();
 }

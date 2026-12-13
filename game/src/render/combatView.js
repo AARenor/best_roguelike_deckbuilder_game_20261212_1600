@@ -12,9 +12,9 @@ import { COLORS, bar, orb, panel, roundRect, symbol, text, wrapText, cardFace } 
 import { drawEnemy } from './enemyArt.js';
 
 export const LAYOUT = {
-  handY: 456,
-  cardW: 124,
-  cardH: 196,
+  handY: 452,
+  cardW: 140,
+  cardH: 212,
   handLeft: 300,
   handRight: 1000,
   enemyY: 236,
@@ -157,8 +157,8 @@ function drawEnemies(ctx, combat, t, hoverFoe) {
       ctx.restore();
     }
     drawEnemy(ctx, def, slot.x, slot.y, slot.size, t + enemy.index, enemy.flash ?? 0);
-    drawIntent(ctx, combat, enemy, slot.x, 118);
-    text(ctx, enemy.name, slot.x, slot.y + slot.size * 0.5 + 28, { size: enemy.boss ? 20 : 17, bold: true, color: COLORS.ink, align: 'center', shadow: 'rgba(0,0,0,0.8)', blur: 4 });
+    drawIntent(ctx, combat, enemy, slot.x, 126);
+    text(ctx, enemy.name, slot.x, slot.y + slot.size * 0.5 + 30, { size: enemy.boss ? 24 : 21, bold: true, color: COLORS.ink, align: 'center', shadow: 'rgba(0,0,0,0.8)', blur: 4 });
     const barW = 160;
     bar(ctx, slot.x - barW / 2, slot.y + slot.size * 0.5 + 36, barW, 14, enemy.hp / enemy.maxHp, enemy.boss ? '#e0a33a' : COLORS.red);
     text(ctx, `${enemy.hp} / ${enemy.maxHp}`, slot.x, slot.y + slot.size * 0.5 + 47, { size: 11, bold: true, color: '#ffffff', align: 'center' });
@@ -199,11 +199,11 @@ function drawIntent(ctx, combat, enemy, x, y) {
     icon = move.status;
     color = '#c9b6ff';
   }
-  ctx.font = 'bold 14px Trebuchet MS, Helvetica, Arial, sans-serif';
-  const w = ctx.measureText(label).width + 36;
-  panel(ctx, x - w / 2, y - 18, w, 30, { r: 15, fill: 'rgba(8,14,24,0.92)', stroke: color, width: 2 });
-  symbol(ctx, icon, x - w / 2 + 14, y - 3, 7, color);
-  text(ctx, label, x - w / 2 + 28, y + 3, { size: 14, bold: true, color: COLORS.ink });
+  ctx.font = 'bold 17px Trebuchet MS, Helvetica, Arial, sans-serif';
+  const w = ctx.measureText(label).width + 40;
+  panel(ctx, x - w / 2, y - 20, w, 36, { r: 17, fill: 'rgba(8,14,24,0.92)', stroke: color, width: 2 });
+  symbol(ctx, icon, x - w / 2 + 15, y - 2, 8, color);
+  text(ctx, label, x - w / 2 + 31, y + 4, { size: 17, bold: true, color: COLORS.ink });
 }
 
 function drawStatusChip(ctx, icon, label, x, y, color) {

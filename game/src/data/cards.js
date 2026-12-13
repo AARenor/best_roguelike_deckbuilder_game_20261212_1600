@@ -23,6 +23,7 @@ export const CARD_DEFS = {
     name: 'Twin Hook', cost: 1, type: 'attack', target: 'enemy', icon: 'hook',
     effects: [{ op: 'damage', n: 3 }, { op: 'damage', n: 3 }],
     up: [{ op: 'damage', n: 4 }, { op: 'damage', n: 4 }],
+    text: 'Deal {n} damage twice.',
   },
   'cairn-cleave': {
     name: 'Cairn Cleave', cost: 2, type: 'attack', target: 'all', icon: 'axe',
@@ -153,7 +154,7 @@ export function textOf(card) {
   }
   const parts = [];
   for (const e of effects) {
-    if (e.op === 'damage') parts.push(e.fromBlock ? `Deal damage equal to your Block${e.n ? ` +${e.n}` : ''}.` : `Deal ${e.n} damage.`);
+    if (e.op === 'damage') parts.push(e.fromBlock ? `Deal damage equal to your Block${e.n ? ` +${e.n}` : ''}.` : `Deal ${e.n} damage${def.target === 'all' ? ' to every foe' : ''}.`);
     else if (e.op === 'block') parts.push(`Gain ${e.n} Block.`);
     else if (e.op === 'draw') parts.push(`Draw ${e.n}.`);
     else if (e.op === 'energy') parts.push(`Gain ${e.n} energy.`);
