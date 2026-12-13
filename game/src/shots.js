@@ -42,6 +42,5 @@ export function stageShot(name, seedText) {
     if (frost >= 0) playCard(combat, frost, -1);
     if (new Set(combat.hand.map((c) => c.id)).size >= 4) scene = { run, combat };
   }
-  scene.combat.events.length = 0;
   return { screen: 'combat', run: scene.run, combat: scene.combat };
 }

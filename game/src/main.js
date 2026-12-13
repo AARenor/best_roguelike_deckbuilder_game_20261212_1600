@@ -156,7 +156,7 @@ function drainEvents() {
         const p = PLAYER_POINT;
         const words = { block: `+${ev.n} Block`, energy: `+${ev.n} energy`, heal: `+${ev.n} HP`, strength: `+${ev.n} Strength`, power: 'Power set' };
         const colors = { block: '#8fc8ff', energy: '#ffd166', heal: '#6fd69a', strength: '#ff8a3d', power: '#c9b6ff' };
-        floatText(fx, p.x + 60, p.y + 70, words[ev.what], colors[ev.what], 22);
+        floatText(fx, p.x + 70, p.y - 40, words[ev.what], colors[ev.what], 22);
       } else {
         const p = enemyPoint(ev.index);
         floatText(fx, p.x, p.y, `+${ev.n} ${ev.what === 'block' ? 'Shield' : 'Strength'}`, '#8fc8ff', 22);
@@ -443,7 +443,11 @@ if (shotName) {
   state.hoverCombat = { handIndex: -1, endTurn: false };
   state.seed = shotSeed;
   state.t = 2;
-  if (state.combat) state.combat.selected = null;
+  if (state.combat) {
+    state.combat.selected = null;
+    drainEvents();
+    updateFx(state.fx, 0.35);
+  }
   draw();
   window.__shotReady = true;
 } else {
