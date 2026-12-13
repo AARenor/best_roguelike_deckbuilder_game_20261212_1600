@@ -1,67 +1,101 @@
-// The foes of Tallowmere. Each one has a cycle of moves; its intent (the move shown above it) is the
-// next move in the cycle. Moves: attack (damage to you), guard (block for itself), hex (you draw one
-// card fewer next turn). The boss and the elite are the same kind of foe with more HP and longer cycles.
-const ENEMY_LIBRARY = {
-  'bell-moth': {
-    name: 'Bell Moth', hp: 13, tint: '#9fb4c9', shape: 'moth',
-    cycle: [{ op: 'hex', amount: 1 }, { op: 'attack', amount: 5 }, { op: 'attack', amount: 4 }],
+// Enemy definitions and the encounters that field them. Every enemy acts on a fixed pattern of
+// moves, cycled from the first, so the intent shown above it is the move it will really make and
+// the player can plan two turns ahead. A move is one of:
+//   { k: 'atk', n, times, apply }   attack the player n damage, `times` hits, then apply a status
+//   { k: 'blk', n }                 gain n Block
+//   { k: 'buff', n }                gain n Strength (added to its later attacks)
+//   { k: 'apply', status, n }       apply a status to the player with no attack
+// A boss with `phase2` switches to its second move list and pattern once its HP is at or below half.
+
+export const ENEMY_DEFS = {
+  snowmote: {
+    name: 'Snowmote', hp: 14, shape: 'orb', hue: '#8fd6ff',
+    moves: [{ k: 'atk', n: 5 }, { k: 'blk', n: 4 }],
+    pattern: [0, 1],
   },
-  'mould-lantern': {
-    name: 'Mould Lantern', hp: 16, tint: '#7fa86a', shape: 'lantern',
-    cycle: [{ op: 'attack', amount: 5 }, { op: 'guard', amount: 5 }, { op: 'attack', amount: 8 }],
-  },
-  'ash-hound': {
-    name: 'Ash Hound', hp: 19, tint: '#b5664a', shape: 'hound',
-    cycle: [{ op: 'attack', amount: 7 }, { op: 'attack', amount: 4 }, { op: 'guard', amount: 6 }],
-  },
-  'gilded-reliquary': {
-    name: 'Gilded Reliquary', hp: 31, tint: '#d1a94e', shape: 'reliquary', elite: true,
-    cycle: [{ op: 'attack', amount: 6 }, { op: 'guard', amount: 10 }, { op: 'attack', amount: 12 }, { op: 'hex', amount: 1 }],
-  },
-  'wick-warden': {
-    name: 'The Wick Warden', hp: 62, tint: '#e0883a', shape: 'warden', boss: true,
-    cycle: [
-      { op: 'attack', amount: 8 }, { op: 'hex', amount: 1 }, { op: 'attack', amount: 13 },
-      { op: 'guard', amount: 14 }, { op: 'attack', amount: 16 },
+  'bell-wraith': {
+    name: 'Bell Wraith', hp: 18, shape: 'hood', hue: '#c9b6ff',
+    moves: [
+      { k: 'atk', n: 6 },
+      { k: 'apply', status: 'weak', n: 1 },
+      { k: 'atk', n: 4, times: 2 },
     ],
+    pattern: [0, 1, 2],
+  },
+  'frost-hound': {
+    name: 'Frost Hound', hp: 20, shape: 'wolf', hue: '#9fe6e0',
+    moves: [{ k: 'atk', n: 6 }, { k: 'atk', n: 4, times: 2 }],
+    pattern: [0, 1, 0],
+  },
+  'rime-hermit': {
+    name: 'Rime Hermit', hp: 22, shape: 'hermit', hue: '#e3f1ff',
+    moves: [{ k: 'blk', n: 7 }, { k: 'atk', n: 5, apply: { status: 'weak', n: 1 } }],
+    pattern: [0, 1, 1],
+  },
+  lamprey: {
+    name: 'Ice Lamprey', hp: 16, shape: 'eel', hue: '#7fb8ff',
+    moves: [{ k: 'atk', n: 3, times: 3 }, { k: 'atk', n: 2, apply: { status: 'vulnerable', n: 1 } }],
+    pattern: [0, 0, 1],
+  },
+  'ash-mantis': {
+    name: 'Ash Mantis', hp: 24, shape: 'mantis', hue: '#ffb36b',
+    moves: [{ k: 'atk', n: 8 }, { k: 'apply', status: 'burn', n: 3 }],
+    pattern: [1, 0, 0],
+  },
+  'cairn-golem': {
+    name: 'Cairn Golem', hp: 34, shape: 'golem', hue: '#b7a58e',
+    moves: [{ k: 'blk', n: 10 }, { k: 'atk', n: 12 }],
+    pattern: [0, 1],
+  },
+  'frost-warden': {
+    name: 'Frost Warden', hp: 38, shape: 'warden', hue: '#a9d8ff', elite: true,
+    moves: [{ k: 'atk', n: 9 }, { k: 'buff', n: 1 }, { k: 'atk', n: 6, times: 2 }],
+    pattern: [0, 1, 2],
+  },
+  'thaw-serpent': {
+    name: 'Thaw Serpent', hp: 42, shape: 'serpent', hue: '#7ee8b0', elite: true,
+    moves: [
+      { k: 'atk', n: 7, apply: { status: 'weak', n: 1 } },
+      { k: 'atk', n: 4, times: 3 },
+      { k: 'blk', n: 8 },
+    ],
+    pattern: [0, 1, 2],
+  },
+  'cairn-colossus': {
+    name: 'Cairn Colossus', hp: 64, shape: 'colossus', hue: '#d9c49a', boss: true,
+    moves: [
+      { k: 'blk', n: 12 },
+      { k: 'atk', n: 14 },
+      { k: 'atk', n: 9, times: 2, apply: { status: 'vulnerable', n: 1 } },
+      { k: 'buff', n: 1 },
+    ],
+    pattern: [0, 1, 2, 3],
+  },
+  'glacier-regent': {
+    name: 'Glacier Regent', hp: 110, shape: 'regent', hue: '#bfe9ff', boss: true,
+    moves: [
+      { k: 'atk', n: 12 },
+      { k: 'blk', n: 8 },
+      { k: 'buff', n: 1 },
+      { k: 'atk', n: 8, times: 2, apply: { status: 'weak', n: 2 } },
+    ],
+    pattern: [0, 1, 2, 3],
+    phase2: {
+      moves: [
+        { k: 'atk', n: 16, apply: { status: 'vulnerable', n: 2 } },
+        { k: 'atk', n: 9, times: 2 },
+        { k: 'buff', n: 2 },
+        { k: 'blk', n: 14 },
+      ],
+      pattern: [0, 1, 2, 0, 3],
+    },
   },
 };
 
-// Which foes a room can hold.
-const FLOOR_FOES = ['bell-moth', 'mould-lantern', 'ash-hound'];
-const ELITE_FOE = 'gilded-reliquary';
-const BOSS_FOE = 'wick-warden';
-
-let nextFoeUid = 1;
-
-// A live foe in one fight: its HP, the block and statuses it carries, and where it is in its cycle.
-function spawnFoe(typeId) {
-  const def = ENEMY_LIBRARY[typeId];
-  return {
-    uid: nextFoeUid++,
-    typeId,
-    name: def.name,
-    tint: def.tint,
-    shape: def.shape,
-    elite: !!def.elite,
-    boss: !!def.boss,
-    hp: def.hp,
-    maxHp: def.hp,
-    block: 0,
-    weak: 0,
-    vulnerable: 0,
-    cycle: def.cycle,
-    cursor: 0,
-  };
-}
-
-// The move a foe will make next turn.
-function foeIntent(foe) {
-  return foe.cycle[foe.cursor % foe.cycle.length];
-}
-
-// The damage a foe's attack will really deal, after its own Weak.
-function foeAttackValue(foe, move) {
-  if (move.op !== 'attack') return 0;
-  return foe.weak > 0 ? Math.floor(move.amount * 0.75) : move.amount;
-}
+/** Groups of enemies met in a room. Early rooms draw from the easy groups, later ones from the rest. */
+export const ENCOUNTERS = {
+  easy: [['snowmote', 'snowmote'], ['bell-wraith'], ['lamprey', 'lamprey'], ['snowmote', 'rime-hermit']],
+  hard: [['frost-hound'], ['ash-mantis'], ['cairn-golem'], ['frost-hound', 'bell-wraith'], ['rime-hermit', 'ash-mantis']],
+  elite: [['frost-warden'], ['thaw-serpent']],
+  boss: { short: ['cairn-colossus'], full: ['glacier-regent'] },
+};

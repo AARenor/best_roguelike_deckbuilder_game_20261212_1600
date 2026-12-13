@@ -1,59 +1,66 @@
-// The map of Tallowmere: a short stair of rooms. Each floor is a row of three rooms, and each room
-// leads to the room straight above it and sometimes to a neighbour. The last row is the Warden's room.
-const MAP_FLOORS = 4;
-const MAP_COLUMNS = 3;
+// Builds the branching road of rooms. Rows run upward from the first fight to the boss. Each row
+// has two to four rooms in five columns; every room links forward to one or two rooms in the next
+// row, and every room in the next row has at least one way in, so the boss is always reachable.
 
-const ROOM_LABELS = {
-  combat: 'Skirmish',
-  elite: 'Elite',
-  rest: 'Candle',
-  reward: 'Cache',
-  boss: 'Warden',
-};
+const COLUMNS = 5;
 
-// What kind of room a floor can hold: its weights are the choices the map picks from.
-const FLOOR_ROOM_CHOICES = [
-  ['combat'],
-  ['combat', 'combat', 'rest', 'reward'],
-  ['combat', 'elite', 'reward', 'combat'],
-  ['rest', 'elite', 'combat'],
-];
-
-// Build a map from a seeded random source. Returns the rows (top row last) and an index by room id.
-function generateMap(rng) {
-  const rows = [];
-  for (let floor = 0; floor < MAP_FLOORS; floor++) {
-    const row = [];
-    for (let col = 0; col < MAP_COLUMNS; col++) {
-      const kind = rng.pick(FLOOR_ROOM_CHOICES[floor]);
-      row.push({ id: `f${floor}c${col}`, floor, col, kind, next: [], foes: foesFor(kind, floor, rng) });
-    }
-    rows.push(row);
-  }
-  rows.push([{ id: 'boss', floor: MAP_FLOORS, col: 1, kind: 'boss', next: [], foes: [BOSS_FOE] }]);
-
-  for (let floor = 0; floor < MAP_FLOORS; floor++) {
-    for (const room of rows[floor]) {
-      if (floor === MAP_FLOORS - 1) {
-        room.next = ['boss'];
-        continue;
-      }
-      const above = rows[floor + 1];
-      room.next.push(above[room.col].id);
-      const side = rng.next() < 0.5 ? room.col - 1 : room.col + 1;
-      if (side >= 0 && side < MAP_COLUMNS && rng.next() < 0.6) room.next.push(above[side].id);
-    }
-  }
-
-  const byId = {};
-  for (const row of rows) for (const room of row) byId[room.id] = room;
-  return { rows, byId };
+/** Chooses the room type of a row. Early rows are fights; later rows can hold elites, rests and treasure. */
+function roomType(rng, row, lastNormalRow) {
+  if (row === 0) return 'fight';
+  if (row === lastNormalRow) return rng.next() < 0.5 ? 'rest' : 'fight';
+  const roll = rng.next();
+  if (row >= 2 && roll < 0.18) return 'elite';
+  if (roll < 0.36) return 'rest';
+  if (roll < 0.46) return 'treasure';
+  return 'fight';
 }
 
-// The foes a room of this kind holds. Early rooms hold one foe; later skirmishes may hold two.
-function foesFor(kind, floor, rng) {
-  if (kind === 'elite') return [ELITE_FOE];
-  if (kind !== 'combat') return [];
-  if (floor >= 1 && rng.next() < 0.5) return [rng.pick(FLOOR_FOES), rng.pick(FLOOR_FOES)];
-  return [rng.pick(FLOOR_FOES)];
+/** Makes a map with `normalRows` rows of rooms followed by one boss room. */
+export function buildMap(rng, normalRows) {
+  const rows = [];
+  for (let r = 0; r < normalRows; r += 1) {
+    const slots = [];
+    for (let c = 0; c < COLUMNS; c += 1) slots.push(c);
+    const count = r === 0 ? 3 : rng.int(2, 4);
+    const chosen = rng.shuffle(slots).slice(0, count).sort((a, b) => a - b);
+    rows.push(chosen.map((col) => ({
+      id: `${r}-${col}`,
+      row: r,
+      col,
+      type: roomType(rng, r, normalRows - 1),
+      next: [],
+    })));
+  }
+  const bossRow = normalRows;
+  const boss = { id: `${bossRow}-2`, row: bossRow, col: 2, type: 'boss', next: [] };
+  rows.push([boss]);
+
+  for (let r = 0; r < normalRows; r += 1) {
+    const here = rows[r];
+    const there = rows[r + 1];
+    for (const node of here) {
+      if (r === normalRows - 1) {
+        node.next.push(boss.id);
+        continue;
+      }
+      const near = there.filter((t) => Math.abs(t.col - node.col) <= 1);
+      const options = near.length ? near : [nearest(there, node.col)];
+      node.next.push(rng.pick(options).id);
+      if (options.length > 1 && rng.next() < 0.4) {
+        const extra = rng.pick(options.filter((t) => !node.next.includes(t.id)) || options);
+        if (extra && !node.next.includes(extra.id)) node.next.push(extra.id);
+      }
+    }
+    for (const target of there) {
+      const linked = here.some((n) => n.next.includes(target.id));
+      if (!linked) nearest(here, target.col).next.push(target.id);
+    }
+  }
+  const byId = {};
+  for (const row of rows) for (const node of row) byId[node.id] = node;
+  return { rows, byId, bossId: boss.id, normalRows, startIds: rows[0].map((n) => n.id) };
+}
+
+function nearest(list, col) {
+  return list.reduce((best, n) => (Math.abs(n.col - col) < Math.abs(best.col - col) ? n : best));
 }

@@ -1,382 +1,452 @@
-// The game loop and the screen state: title, map, fight, reward, rest and the run's end. This file wires
-// the rules (core/), the drawing (render/) and the feedback (ui/) to the page's canvas, the mouse and the keys.
-const LOGICAL_W = 1280;
-const LOGICAL_H = 720;
+// Rimeward's entry point: the screen state machine (title, road, fight, card reward, relic,
+// rest candle, forge, end of run), mouse and keyboard input, the bridge from the rules' events to
+// the feedback effects, and the frame loop. The rules live in core/, the drawing in render/.
+// ?shot=combat|map|reward|end&seed=N stages a fixed scene for the maker's screenshots.
+
+import { CARD_DEFS } from './data/cards.js';
+import { createRun, enterRoom, encounterFor, rewardCards, rewardRelics, heal, addCard, upgradeCard } from './core/run.js';
+import { createCombat, playCard, endPlayerTurn, enemyStep, aliveEnemies } from './core/combat.js';
+import { createFx, floatText, banner, burst, shake, updateFx, drawFx } from './render/fx.js';
+import { drawBackdrop, drawTitle, drawCardReward, drawRelicReward, drawRest, drawForge, drawEnd } from './render/screens.js';
+import { drawCombat, combatTarget, enemySlots } from './render/combatView.js';
+import { drawMap, mapTarget } from './render/mapView.js';
+import { stageShot } from './shots.js';
+
+const WIDTH = 1280;
+const HEIGHT = 720;
+const ENEMY_STEP_SECONDS = 0.6;
+const FIGHT_END_SECONDS = 1.1;
+const PLAYER_POINT = { x: 146, y: 412 };
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
-const statusLine = document.getElementById('status');
+canvas.width = WIDTH;
+canvas.height = HEIGHT;
 
-const pageParams = new URLSearchParams(location.search);
-const pageSeed = Number.parseInt(pageParams.get('seed'), 10);
-const shotScreen = pageParams.get('shot');
-let seedOverride = Number.isInteger(pageSeed) ? pageSeed : null;
+const params = new URLSearchParams(location.search);
+const shotName = params.get('shot');
+const shotSeed = params.get('seed') || 'rimeward';
 
-const game = {
+const state = {
   screen: 'title',
+  seed: newSeed(),
+  length: 'short',
   run: null,
-  fight: null,
-  roomId: null,
+  combat: null,
+  room: null,
+  fx: createFx(),
+  t: 0,
+  mouse: { x: -1, y: -1 },
+  buttons: [],
+  hover: null,
+  hoverFoe: -1,
   selected: null,
-  target: 0,
-  reward: null,
-  clock: 0,
-  resolveAt: null,
+  enemyTimer: 0,
+  fightEndTimer: -1,
+  rewardOptions: [],
+  relicOptions: [],
+  pendingRelic: false,
+  won: false,
 };
+window.rimeward = { state };
 
-let view = { scale: 1, ox: 0, oy: 0, css: 1, cssOx: 0, cssOy: 0 };
-
-// Fit the logical 1280 by 720 screen into the window, keeping its proportions.
-function resize() {
-  const dpr = window.devicePixelRatio || 1;
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  canvas.width = Math.round(w * dpr);
-  canvas.height = Math.round(h * dpr);
-  canvas.style.width = `${w}px`;
-  canvas.style.height = `${h}px`;
-  const s = Math.min(w / LOGICAL_W, h / LOGICAL_H);
-  const cssOx = (w - LOGICAL_W * s) / 2;
-  const cssOy = (h - LOGICAL_H * s) / 2;
-  view = { scale: s * dpr, ox: cssOx * dpr, oy: cssOy * dpr, css: s, cssOx, cssOy };
+/** A short seed for a new run, shown on the title and at the end. */
+function newSeed() {
+  return Math.random().toString(36).slice(2, 8).toUpperCase();
 }
 
-// Convert a page point to the logical screen.
-function toLogical(clientX, clientY) {
-  return {
-    x: (clientX - view.cssOx) / view.css,
-    y: (clientY - view.cssOy) / view.css,
-  };
+function startRun(length) {
+  state.length = length;
+  state.run = createRun(state.seed, length);
+  state.seed = newSeed();
+  state.combat = null;
+  state.selected = null;
+  state.screen = 'map';
 }
 
-// ---- starting, entering rooms, finishing fights ----
-
-function onStartRun() {
-  const seed = seedOverride ?? seedForRun(null);
-  seedOverride = null;
-  game.run = createRun(seed);
-  game.fight = null;
-  game.reward = null;
-  game.screen = 'map';
-  announce(`A new descent with seed ${seed}. Pick a lit room on the map.`);
-}
-
-function onRoomClick(_game, roomId) {
-  const run = game.run;
-  const room = run.map.byId[roomId];
-  if (!openRooms(run).some((open) => open.id === roomId)) return;
-  game.roomId = roomId;
-  clearRoom(run, roomId);
-  if (room.kind === 'rest') {
-    game.screen = 'rest';
-    announce('A candle in the dark. Rest to heal.');
-    return;
-  }
-  if (room.kind === 'reward') {
-    game.reward = { kind: 'cards', offer: cardChoices(run) };
-    game.screen = 'reward';
-    announce('A cache. Choose a card or skip.');
-    return;
-  }
-  startFight(room);
-}
-
-function startFight(room) {
-  game.fight = createFight(game.run, room.foes);
-  game.screen = 'fight';
-  game.selected = null;
-  game.target = firstLiveFoe(game.fight);
-  announce(`Fight: ${game.fight.foes.map((foe) => foe.name).join(' and ')}.`);
-  processEvents();
-}
-
-function firstLiveFoe(fight) {
-  const index = fight.foes.findIndex((foe) => foe.hp > 0);
-  return index === -1 ? 0 : index;
-}
-
-function liveFoeIndexes(fight) {
-  return fight.foes.map((foe, i) => (foe.hp > 0 ? i : -1)).filter((i) => i >= 0);
-}
-
-// After a fight: the boss ends the run, an elite gives a relic, any other room gives three cards.
-function finishFight() {
-  const run = game.run;
-  const room = run.map.byId[game.roomId];
-  game.resolveAt = null;
-  if (game.fight.result === 'lost') {
-    run.outcome = 'lost';
-    game.screen = 'end';
-    announce('Your lantern goes out. The run has ended.');
-    return;
-  }
-  if (room.kind === 'boss') {
-    run.outcome = 'won';
-    game.screen = 'end';
-    announce('The Wick Warden falls. The run is complete.');
-    return;
-  }
-  if (room.kind === 'elite') {
-    game.reward = { kind: 'relic', offer: relicChoices(run) };
+/** Enters a room the player picked on the road and starts what it holds. */
+function onRoom(roomId) {
+  const room = enterRoom(state.run, roomId);
+  state.room = room;
+  if (room.type === 'rest') {
+    state.screen = 'rest';
+  } else if (room.type === 'treasure') {
+    state.relicOptions = rewardRelics(state.run, 2);
+    state.screen = 'relic';
   } else {
-    game.reward = { kind: 'cards', offer: cardChoices(run) };
+    startFight(encounterFor(state.run, room));
   }
-  game.screen = 'reward';
-  announce('The room is cleared. Choose a reward.');
 }
 
-function onRewardPick(_game, id) {
-  if (game.reward.kind === 'relic') {
-    game.run.relics.push(id);
+function startFight(enemyIds) {
+  state.combat = createCombat(state.run, enemyIds);
+  state.screen = 'combat';
+  state.selected = null;
+  state.hoverFoe = -1;
+  state.enemyTimer = 0;
+  state.fightEndTimer = -1;
+}
+
+/** Called when the fight ends: a win pays a card (and a relic from elites), a loss ends the run. */
+function fightEnded() {
+  const combat = state.combat;
+  const run = state.run;
+  if (combat.result === 'lost') {
+    run.finished = 'lost';
+    state.won = false;
+    state.screen = 'end';
+    return;
+  }
+  if (run.relics.includes('hearth-coal')) heal(run, 4);
+  if (state.room.type === 'boss') {
+    run.finished = 'won';
+    state.won = true;
+    state.screen = 'end';
+    return;
+  }
+  state.rewardOptions = rewardCards(run, 3);
+  state.pendingRelic = state.room.type === 'elite';
+  state.screen = 'reward';
+}
+
+/** After a card reward: an elite then pays a relic; everything else returns to the road. */
+function afterReward() {
+  if (state.pendingRelic) {
+    state.relicOptions = rewardRelics(state.run, 2);
+    state.pendingRelic = false;
+    state.screen = 'relic';
   } else {
-    game.run.deck.push(makeCardInstance(id));
+    state.screen = 'map';
   }
-  game.reward = null;
-  game.screen = 'map';
 }
 
-function onRewardSkip() {
-  game.reward = null;
-  game.screen = 'map';
+function enemyPoint(index) {
+  const slot = enemySlots(state.combat).find((s) => s.index === index);
+  return slot ? { x: slot.x, y: slot.y - slot.size * 0.1, size: slot.size } : { x: 650, y: 230, size: 120 };
 }
 
-function onRest() {
-  restAt(game.run);
-  game.screen = 'map';
+/** Turns the rules' events into floating numbers, sparks, banners and shake. */
+function drainEvents() {
+  const combat = state.combat;
+  const fx = state.fx;
+  for (const ev of combat.events) {
+    if (ev.type === 'hit') {
+      if (ev.who === 'enemy') {
+        const enemy = combat.enemies[ev.index];
+        if (enemy) enemy.flash = 1;
+        const p = enemyPoint(ev.index);
+        if (ev.amount > 0) {
+          floatText(fx, p.x, p.y, `-${ev.amount}`, '#ffb3a8', 40);
+          burst(fx, p.x, p.y, ev.thorn ? '#ffd166' : '#ff8a3d', 16);
+          if (ev.amount >= 12) banner(fx, 'HEAVY BLOW!', '#ffd166', 1.1);
+        }
+        if (ev.blocked > 0) floatText(fx, p.x + 40, p.y - 40, `Blocked ${ev.blocked}`, '#8fc8ff', 20);
+      } else {
+        if (ev.amount > 0) {
+          floatText(fx, PLAYER_POINT.x, PLAYER_POINT.y, `-${ev.amount}`, '#ff8f80', 40);
+          shake(fx, ev.amount >= 8 ? 14 : 7);
+        }
+        if (ev.blocked > 0) floatText(fx, PLAYER_POINT.x + 50, PLAYER_POINT.y - 40, `Blocked ${ev.blocked}`, '#8fc8ff', 20);
+      }
+    } else if (ev.type === 'die') {
+      const p = enemyPoint(ev.index);
+      burst(fx, p.x, p.y, '#ffffff', 24);
+      banner(fx, ev.boss ? 'THE BOSS FALLS' : 'DOWN', '#ffd166', 1.2);
+    } else if (ev.type === 'gain') {
+      if (ev.who === 'player') {
+        const p = PLAYER_POINT;
+        const words = { block: `+${ev.n} Block`, energy: `+${ev.n} energy`, heal: `+${ev.n} HP`, strength: `+${ev.n} Strength`, power: 'Power set' };
+        const colors = { block: '#8fc8ff', energy: '#ffd166', heal: '#6fd69a', strength: '#ff8a3d', power: '#c9b6ff' };
+        floatText(fx, p.x + 60, p.y + 70, words[ev.what], colors[ev.what], 22);
+      } else {
+        const p = enemyPoint(ev.index);
+        floatText(fx, p.x, p.y, `+${ev.n} ${ev.what === 'block' ? 'Shield' : 'Strength'}`, '#8fc8ff', 22);
+      }
+    } else if (ev.type === 'status') {
+      const p = ev.who === 'player' ? PLAYER_POINT : enemyPoint(ev.index);
+      const label = `${ev.status.charAt(0).toUpperCase()}${ev.status.slice(1)} ${ev.n}`;
+      floatText(fx, p.x, p.y - 30, label, '#c9b6ff', 22);
+    } else if (ev.type === 'burn') {
+      const p = ev.who === 'player' ? PLAYER_POINT : enemyPoint(ev.index);
+      floatText(fx, p.x, p.y, `Burn -${ev.amount}`, '#ff8a3d', 26);
+    } else if (ev.type === 'draw') {
+      floatText(fx, 650, 430, `+${ev.n} card${ev.n > 1 ? 's' : ''}`, '#7fd8ff', 22);
+    } else if (ev.type === 'refuse') {
+      floatText(fx, 650, 430, 'Not enough energy', '#ff8f80', 22);
+    } else if (ev.type === 'turn') {
+      if (!ev.first) banner(fx, `TURN ${ev.n}`, '#7fd8ff', 1.0);
+    } else if (ev.type === 'saved') {
+      banner(fx, 'SECOND BREATH!', '#ffd166', 1.8);
+    } else if (ev.type === 'win') {
+      banner(fx, 'CLEARED', '#6fd69a', 1.4);
+    } else if (ev.type === 'lose') {
+      banner(fx, 'YOU FALL', '#e8574c', 1.8);
+    }
+  }
+  combat.events.length = 0;
 }
 
-// ---- the fight: cards, foes and the turn ----
+function playHandCard(index, targetIndex) {
+  const combat = state.combat;
+  const result = playCard(combat, index, targetIndex);
+  state.selected = null;
+  if (result.ok) {
+    const target = targetIndex >= 0 ? enemyPoint(targetIndex) : null;
+    if (target) burst(state.fx, target.x, target.y, '#7fd8ff', 10);
+  }
+}
 
-function onCardClick(_game, index) {
-  const fight = game.fight;
-  const card = fight.hand[index];
-  if (!card) return;
-  if (!canPlay(fight, card)) {
-    spawnFloat(fight.phase !== 'player' ? 'Wait for your turn' : 'Not enough energy', 640, 430, '#f0cf8a', 22);
+/** A click or a number key on a card in the hand. */
+function pickCard(index) {
+  const combat = state.combat;
+  const card = combat.hand[index];
+  if (!card || combat.phase !== 'player') return;
+  const def = CARD_DEFS[card.id];
+  if (def.target !== 'enemy') {
+    playHandCard(index, -1);
     return;
   }
-  if (!cardNeedsFoe(card)) {
-    playAndShow(index, null);
-    return;
-  }
-  const alive = liveFoeIndexes(fight);
+  const alive = aliveEnemies(combat);
   if (alive.length === 1) {
-    playAndShow(index, alive[0]);
+    playHandCard(index, alive[0].index);
     return;
   }
-  if (game.selected === index) {
-    game.selected = null;
+  combat.selected = state.selected === index ? null : index;
+  state.selected = combat.selected;
+  if (state.hoverFoe < 0 && alive.length) state.hoverFoe = alive[0].index;
+}
+
+function endTurn() {
+  const combat = state.combat;
+  if (!combat || combat.phase !== 'player') return;
+  state.selected = null;
+  endPlayerTurn(combat);
+  state.enemyTimer = 0.25;
+}
+
+function onClick(x, y) {
+  if (state.screen === 'combat') {
+    const combat = state.combat;
+    const target = combatTarget(combat, x, y);
+    if (!target) return;
+    if (target.type === 'end') endTurn();
+    else if (target.type === 'card') pickCard(target.index);
+    else if (target.type === 'enemy' && combat.selected !== null) playHandCard(combat.selected, target.index);
     return;
   }
-  game.selected = index;
-  if (!alive.includes(game.target)) game.target = alive[0];
+  if (state.screen === 'map') {
+    const id = mapTarget(state.run, x, y);
+    if (id) onRoom(id);
+    return;
+  }
+  const hit = state.buttons.find((b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
+  if (hit) act(hit);
 }
 
-function onFoeClick(_game, foeIndex) {
-  if (game.selected === null) return;
-  if (game.fight.foes[foeIndex].hp <= 0) return;
-  game.target = foeIndex;
-  playAndShow(game.selected, foeIndex);
+/** A button on a screen between fights. */
+function act(button) {
+  const run = state.run;
+  switch (state.screen) {
+    case 'title':
+      if (button.id === 'short' || button.id === 'full') startRun(button.id);
+      break;
+    case 'reward':
+      if (button.id.startsWith('card-')) {
+        addCard(run, button.cardId);
+        afterReward();
+      } else if (button.id === 'skip') afterReward();
+      break;
+    case 'relic':
+      if (button.id.startsWith('relic-')) {
+        run.relics.push(button.relicId);
+        state.screen = 'map';
+      }
+      break;
+    case 'rest':
+      if (button.id === 'rest') {
+        heal(run, restAmount(run));
+        state.screen = 'map';
+      } else if (button.id === 'forge') state.screen = 'forge';
+      break;
+    case 'forge':
+      if (button.id === 'back') state.screen = 'rest';
+      else if (button.id.startsWith('up-')) {
+        upgradeCard(run, button.uid);
+        state.screen = 'map';
+      }
+      break;
+    case 'end':
+      if (button.id === 'new') startRun(state.length);
+      else if (button.id === 'title') state.screen = 'title';
+      break;
+    default:
+  }
 }
 
-function playAndShow(handIndex, foeIndex) {
-  const result = playCard(game.fight, game.run, handIndex, foeIndex);
-  game.selected = null;
-  if (!result.ok) spawnFloat(result.reason, 640, 430, '#f0cf8a', 22);
-  processEvents();
-  if (game.fight.result) game.resolveAt = game.clock + 1.1;
+function restAmount(run) {
+  return Math.floor(run.maxHp * 0.3);
 }
 
-function onEndTurn() {
-  if (game.fight.phase !== 'player' || game.fight.result) return;
-  game.selected = null;
-  endPlayerTurn(game.fight, game.run);
-  game.target = firstLiveFoe(game.fight);
-  processEvents();
-  if (game.fight.result) game.resolveAt = game.clock + 1.1;
-}
-
-// Move the cursor in the fight's target list, for the keyboard.
-function cycleTarget(step) {
-  const alive = liveFoeIndexes(game.fight);
-  if (alive.length === 0) return;
-  const at = alive.indexOf(game.target);
-  game.target = alive[(at + step + alive.length) % alive.length];
-}
-
-// Turn the fight's recorded events into floating numbers, flashes and a shake, one after another.
-function processEvents() {
-  const fight = game.fight;
-  if (!fight) return;
-  const foes = fight.foes.length;
-  const foeX = (i) => 640 + (i - (foes - 1) / 2) * 280;
-  fight.events.forEach((event) => {
-    const at = { x: 0, y: 0 };
-    if (event.foe !== undefined) {
-      at.x = foeX(event.foe);
-      at.y = 250;
-    } else {
-      at.x = 160;
-      at.y = 430;
+function onKey(key) {
+  const combat = state.combat;
+  if (state.screen === 'combat' && combat) {
+    if (/^[1-9]$/.test(key)) {
+      pickCard(Number(key) - 1);
+    } else if (key === 'Tab') {
+      const alive = aliveEnemies(combat);
+      if (alive.length) {
+        const at = alive.findIndex((e) => e.index === state.hoverFoe);
+        state.hoverFoe = alive[(at + 1) % alive.length].index;
+      }
+    } else if (key === 'Enter') {
+      if (state.selected !== null) {
+        const alive = aliveEnemies(combat);
+        const target = state.hoverFoe >= 0 && alive.some((e) => e.index === state.hoverFoe) ? state.hoverFoe : alive[0]?.index;
+        if (target !== undefined) playHandCard(state.selected, target);
+      }
+    } else if (key === 'Escape') {
+      state.selected = null;
+      combat.selected = null;
+    } else if (key === 'e' || key === 'E' || key === ' ') {
+      endTurn();
     }
-    if (event.kind === 'damage') {
-      flashFoe(fight.foes[event.foe].uid);
-      spawnFloat(event.amount > 0 ? `-${event.amount}` : 'Blocked', at.x, at.y, event.amount > 0 ? '#ff7b64' : '#9ccfff', 30);
-      if (event.blocked > 0 && event.amount > 0) spawnFloat(`${event.blocked} blocked`, at.x, at.y + 30, '#9ccfff', 16);
-      jolt(4);
-    } else if (event.kind === 'status') {
-      spawnFloat(event.text, at.x, at.y - 40, event.color, 18);
-    } else if (event.kind === 'block') {
-      spawnFloat(`+${event.amount} block`, 160, 400, '#9ccfff', 20);
-    } else if (event.kind === 'attack') {
-      spawnFloat(event.amount > 0 ? `-${event.amount}` : 'Blocked', 160, 430, event.amount > 0 ? '#ff7b64' : '#9ccfff', 32);
-      if (event.blocked > 0) spawnFloat(`${event.blocked} blocked`, 160, 462, '#9ccfff', 16);
-      jolt(event.amount > 0 ? 7 : 2);
-    } else if (event.kind === 'guard') {
-      spawnFloat(`+${event.amount} block`, at.x, at.y - 70, '#9ccfff', 20);
-    } else if (event.kind === 'hex') {
-      spawnFloat('Hex', at.x, at.y - 70, '#c9a6ff', 22);
-    } else if (event.kind === 'heal') {
-      spawnFloat(`+${event.amount} HP`, 160, 400, '#8fe39a', 22);
-    }
-  });
-  fight.events = [];
+    return;
+  }
+  const first = { title: { '1': 'short', '2': 'full' }, reward: null, relic: null };
+  if (state.screen === 'title' && first.title[key]) startRun(first.title[key]);
+  else if (state.screen === 'reward' && /^[1-3]$/.test(key) && state.rewardOptions[Number(key) - 1]) {
+    addCard(state.run, state.rewardOptions[Number(key) - 1]);
+    afterReward();
+  } else if (state.screen === 'relic' && /^[1-2]$/.test(key) && state.relicOptions[Number(key) - 1]) {
+    state.run.relics.push(state.relicOptions[Number(key) - 1]);
+    state.screen = 'map';
+  } else if (state.screen === 'rest' && key === 'r') {
+    heal(state.run, restAmount(state.run));
+    state.screen = 'map';
+  } else if (state.screen === 'end' && key === 'n') startRun(state.length);
 }
 
-// ---- the loop ----
-
+/** Once per frame: advance the enemies one step at a time, and move on when the fight ends. */
 function update(dt) {
-  game.clock += dt;
-  updateEffects(dt);
-  if (game.resolveAt !== null && game.clock >= game.resolveAt) finishFight();
+  state.t += dt;
+  updateFx(state.fx, dt);
+  if (state.screen !== 'combat' || !state.combat) return;
+  const combat = state.combat;
+  for (const enemy of combat.enemies) enemy.flash = Math.max(0, (enemy.flash ?? 0) - dt * 4);
+  drainEvents();
+  if (combat.phase === 'enemy') {
+    state.enemyTimer -= dt;
+    if (state.enemyTimer <= 0) {
+      enemyStep(combat);
+      state.enemyTimer = ENEMY_STEP_SECONDS;
+      drainEvents();
+    }
+  }
+  if (combat.phase === 'won' || combat.phase === 'lost') {
+    if (state.fightEndTimer < 0) state.fightEndTimer = FIGHT_END_SECONDS;
+    state.fightEndTimer -= dt;
+    if (state.fightEndTimer <= 0) fightEnded();
+  }
+}
+
+function hover() {
+  const { x, y } = state.mouse;
+  state.hover = null;
+  if (state.screen === 'combat') {
+    const combat = state.combat;
+    const target = combat ? combatTarget(combat, x, y) : null;
+    const handIndex = target && target.type === 'card' ? target.index : -1;
+    const endTurnHot = target && target.type === 'end';
+    const foe = target && target.type === 'enemy' ? target.index : state.hoverFoe;
+    state.hoverFoe = foe;
+    state.hoverCombat = { handIndex, endTurn: endTurnHot };
+    return;
+  }
+  if (state.screen === 'map') {
+    state.hover = mapTarget(state.run, x, y);
+    return;
+  }
+  const hit = state.buttons.find((b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
+  state.hover = hit ? hit.id : null;
 }
 
 function draw() {
-  resetRegions();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = '#05040a';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.setTransform(view.scale, 0, 0, view.scale, view.ox, view.oy);
-  if (effectState.shake > 0) {
-    ctx.translate((Math.random() - 0.5) * effectState.shake, (Math.random() - 0.5) * effectState.shake);
-  }
-  switch (game.screen) {
+  const fx = state.fx;
+  ctx.save();
+  if (fx.shake > 0) ctx.translate((Math.random() - 0.5) * fx.shake, (Math.random() - 0.5) * fx.shake);
+  const t = state.t;
+  switch (state.screen) {
     case 'title':
-      drawTitleScreen(ctx, game);
+      state.buttons = drawTitle(ctx, { t, hover: state.hover, seed: state.seed });
       break;
     case 'map':
-      drawMapScreen(ctx, game);
+      drawBackdrop(ctx, t);
+      drawMap(ctx, { run: state.run, t, hover: state.hover });
       break;
-    case 'fight':
-      drawCombatScreen(ctx, game);
+    case 'combat':
+      drawBackdrop(ctx, t);
+      drawCombat(ctx, { combat: state.combat, run: state.run, t, hover: state.hoverCombat, hoverFoe: state.hoverFoe });
       break;
     case 'reward':
-      drawRewardScreen(ctx, game);
+      state.buttons = drawCardReward(ctx, { t, hover: state.hover, options: state.rewardOptions, heading: 'The room is clear' });
+      break;
+    case 'relic':
+      state.buttons = drawRelicReward(ctx, { t, hover: state.hover, options: state.relicOptions });
       break;
     case 'rest':
-      drawRestScreen(ctx, game);
+      state.buttons = drawRest(ctx, { t, hover: state.hover, run: state.run, healAmount: restAmount(state.run) });
+      break;
+    case 'forge':
+      state.buttons = drawForge(ctx, { t, hover: state.hover, run: state.run });
       break;
     case 'end':
-      drawEndScreen(ctx, game, game.run.outcome === 'won');
+      state.buttons = drawEnd(ctx, { t, hover: state.hover, run: state.run, won: state.won });
       break;
     default:
-      break;
   }
-  drawFloats(ctx);
+  drawFx(ctx, fx);
+  ctx.restore();
 }
 
-function announce(text) {
-  statusLine.textContent = text;
-}
-
-// Keyboard: 1 to 5 play cards, Tab or the arrows pick a foe, Enter or Space plays a selected card, E ends the turn.
-function onKey(event) {
-  if (event.key === 'Enter' || event.key === ' ') {
-    if (game.screen === 'title') onStartRun();
-    else if (game.screen === 'fight' && game.selected !== null) onFoeClick(game, game.target);
-    else if (game.screen === 'rest') onRest();
-    else if (game.screen === 'end') onStartRun();
-    else if (game.screen === 'reward') onRewardSkip();
-    event.preventDefault();
-    return;
-  }
-  if (game.screen !== 'fight') return;
-  if (/^[1-5]$/.test(event.key)) {
-    onCardClick(game, Number(event.key) - 1);
-  } else if (event.key === 'e' || event.key === 'E') {
-    onEndTurn();
-  } else if (event.key === 'Tab' || event.key === 'ArrowRight') {
-    cycleTarget(1);
-    event.preventDefault();
-  } else if (event.key === 'ArrowLeft') {
-    cycleTarget(-1);
-  } else if (event.key === 'Escape') {
-    game.selected = null;
-  }
-}
-
-canvas.addEventListener('pointermove', (event) => {
-  const p = toLogical(event.clientX, event.clientY);
-  const region = regionAt(p.x, p.y);
-  regionState.hoverId = region ? region.id : null;
-  canvas.style.cursor = region ? 'pointer' : 'default';
-});
-
-canvas.addEventListener('pointerdown', (event) => {
-  const p = toLogical(event.clientX, event.clientY);
-  const region = regionAt(p.x, p.y);
-  if (region) region.action();
-});
-
-window.addEventListener('keydown', onKey);
-window.addEventListener('resize', resize);
-
-// The screenshot pages: ?shot=title, map, combat, reward, win or lose set up the named screen from a fixed seed.
-function setUpShot(name) {
-  seedOverride = null;
-  if (name === 'title') {
-    game.screen = 'title';
-    return;
-  }
-  game.run = createRun(7);
-  if (name === 'map') {
-    game.screen = 'map';
-    return;
-  }
-  if (name === 'combat') {
-    const first = openRooms(game.run)[0];
-    clearRoom(game.run, first.id);
-    game.roomId = first.id;
-    game.fight = createFight(game.run, ['bell-moth', 'mould-lantern']);
-    game.screen = 'fight';
-    const attackIndex = game.fight.hand.findIndex((card) => cardNeedsFoe(card));
-    game.selected = attackIndex;
-    game.target = firstLiveFoe(game.fight);
-    return;
-  }
-  if (name === 'reward') {
-    game.reward = { kind: 'cards', offer: ['ember-jab', 'tallow-guard', 'warding-chant'] };
-    game.screen = 'reward';
-    return;
-  }
-  if (name === 'win' || name === 'lose') {
-    game.run.outcome = name === 'win' ? 'won' : 'lost';
-    game.screen = 'end';
-  }
-}
-
-function start() {
-  resize();
-  if (shotScreen) setUpShot(shotScreen);
-  let last = performance.now();
-  const frame = (now) => {
-    const dt = Math.min(0.05, (now - last) / 1000);
-    last = now;
-    update(dt);
-    draw();
-    requestAnimationFrame(frame);
-  };
+function frame(now) {
+  const dt = Math.min(0.05, (now - (state.last ?? now)) / 1000);
+  state.last = now;
+  update(dt);
+  hover();
+  draw();
   requestAnimationFrame(frame);
-  announce('Tallowmere Descent. Press Enter or click Light the stair to begin.');
 }
 
-start();
+canvas.addEventListener('mousemove', (event) => {
+  const rect = canvas.getBoundingClientRect();
+  state.mouse = { x: ((event.clientX - rect.left) * WIDTH) / rect.width, y: ((event.clientY - rect.top) * HEIGHT) / rect.height };
+});
+canvas.addEventListener('mouseleave', () => {
+  state.mouse = { x: -1, y: -1 };
+});
+canvas.addEventListener('click', (event) => {
+  const rect = canvas.getBoundingClientRect();
+  onClick(((event.clientX - rect.left) * WIDTH) / rect.width, ((event.clientY - rect.top) * HEIGHT) / rect.height);
+});
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Tab') event.preventDefault();
+  onKey(event.key);
+});
+
+if (shotName) {
+  const scene = stageShot(shotName, shotSeed);
+  state.screen = scene.screen;
+  state.run = scene.run;
+  state.combat = scene.combat ?? null;
+  state.rewardOptions = scene.options ?? [];
+  state.won = !!scene.won;
+  state.room = scene.run?.map.byId[scene.run.current] ?? null;
+  state.hoverCombat = { handIndex: -1, endTurn: false };
+  state.seed = shotSeed;
+  state.t = 2;
+  if (state.combat) state.combat.selected = null;
+  draw();
+  window.__shotReady = true;
+} else {
+  requestAnimationFrame(frame);
+}
+
